@@ -22,7 +22,7 @@ def main():
         admit_order,release_order,job=uuid4(),uuid4(),uuid4()
         db.execute("CREATE TEMP TABLE orders(agency uuid,person text,ref uuid,purpose text,revision text,valid boolean)")
         db.execute("CREATE TEMP TABLE arrivals(agency uuid,transfer uuid,sender uuid,receiver uuid,job uuid,revision text)")
-        db.execute("""CREATE OR REPLACE FUNCTION custody.verified_order(agency uuid,person text,order_ref uuid,purpose text)
+        db.execute("""CREATE OR REPLACE FUNCTION custody.verify_decision(agency uuid,person text,order_ref uuid,purpose text,incident integer,episode uuid,actor text)
             RETURNS text LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS
             'SELECT o.revision FROM pg_temp.orders o WHERE (o.agency,o.person,o.ref,o.purpose)=($1,$2,$3,$4) AND o.valid FOR SHARE'""")
         db.execute("""CREATE OR REPLACE FUNCTION custody.arrived_transport(agency uuid,transfer uuid,sender uuid,receiver uuid)

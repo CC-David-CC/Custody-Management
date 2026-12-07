@@ -64,17 +64,27 @@ def configure(db, agency, facilities_data):
 def episodes(db, agency, subject):
     return db.execute("""SELECT r.id,r.person,r.incident,r.facility,r.order_ref,r.referred_by,
         a.accepted AS admitted, a.reason AS admission_reason, o.responsible,o.released_at,
-        l.kind AS last_action,l.committed_at AS last_at,
+        CASE WHEN movement.recorded_at>l.committed_at THEN 'Fleet · '||movement.kind ELSE l.kind END AS last_action,
+        greatest(movement.recorded_at,l.committed_at) AS last_at,
         t.id AS transfer,t.sender,t.receiver,t.reason AS transfer_reason,tr.accepted AS job_accepted,tr.reason AS job_reason,
-        tr.job AS transport_job
+        tr.job AS transport_job,progress.kind AS transport_stage,back.job AS returning_job
         FROM custody.referral r LEFT JOIN custody.admission a ON (a.agency,a.referral)=(r.agency,r.id)
         LEFT JOIN custody.custody_responsibility o ON (o.agency,o.episode)=(r.agency,r.id)
         LEFT JOIN LATERAL (SELECT e.kind,e.committed_at FROM custody.transition_event e
             WHERE (e.agency,e.episode)=(r.agency,r.id) ORDER BY e.committed_at DESC,e.id LIMIT 1) l ON true
+        LEFT JOIN LATERAL (SELECT j.kind,j.recorded_at FROM custody.transfer x
+            JOIN webos_fleet.custody_progress j ON (j.agency,j.transfer)=(x.agency,x.id)
+            WHERE (x.agency,x.episode)=(r.agency,r.id) ORDER BY j.recorded_at DESC LIMIT 1) movement ON true
         LEFT JOIN LATERAL (SELECT x.* FROM custody.transfer x WHERE (x.agency,x.episode)=(r.agency,r.id)
             AND NOT EXISTS (SELECT FROM custody.transfer_decision d WHERE (d.agency,d.transfer)=(x.agency,x.id))
             ORDER BY x.requested_at DESC LIMIT 1) t ON true
         LEFT JOIN custody.transport_receipt tr ON tr.event_id=t.id
+        LEFT JOIN webos_fleet.custody_progress progress ON (progress.agency,progress.transfer)=(t.agency,t.id)
+        LEFT JOIN LATERAL (SELECT j.job FROM custody.transfer refused
+            JOIN custody.transfer_decision d ON (d.agency,d.transfer)=(refused.agency,refused.id)
+            JOIN webos_fleet.custody_progress j ON (j.agency,j.transfer)=(refused.agency,refused.id)
+            WHERE (refused.agency,refused.episode)=(r.agency,r.id) AND NOT d.accepted
+              AND j.kind IN ('collected','arrived') LIMIT 1) back ON true
         WHERE r.agency=%s AND (r.referred_by=%s OR EXISTS (
             SELECT FROM custody.facility_staff f WHERE f.agency=r.agency AND f.subject=%s AND
             (f.facility=r.facility OR EXISTS (SELECT FROM custody.transfer x
@@ -105,19 +115,33 @@ def state(db, agency, subject):
             row["outstanding"]="Receiving facility to verify admission authority"
         elif not row["admitted"]:
             row["outstanding"]="Admission declined"
+        elif row["returning_job"]:
+            row["outstanding"]="Fleet driver to return the person to the sending facility"
         elif row["transfer"]:
             row["outstanding"]=("Logistics to acknowledge transport" if row["job_accepted"] is None else
                 "Receiving facility to decline transfer after Logistics rejection" if not row["job_accepted"] else
+                "Assigned Fleet driver to confirm collection" if row["transport_stage"]=="assigned" else
+                "Assigned Fleet driver to confirm arrival" if row["transport_stage"]=="collected" else
                 "Receiving facility to verify arrival and decide transfer")
         else:
             row["outstanding"]="Responsible facility to manage placement, property and release"
-    return dict(facilities=sites,incidents=incident_options(db,agency,subject),episodes=rows)
+    incidents=incident_options(db,agency,subject)
+    orders=db.execute("""SELECT o.id,o.incident,o.person,o.episode,o.purpose FROM webos_legal.custody_order_directory o
+        WHERE o.agency=%s AND ((o.purpose='admission' AND o.incident=ANY(%s::int[])) OR
+            (o.purpose='release' AND o.episode=ANY(%s::uuid[]))) AND NOT EXISTS (
+            SELECT FROM custody.order_use u WHERE (u.agency,u.order_ref)=(o.agency,o.id))
+        ORDER BY o.incident,o.expires,o.id""",(agency,[i["id"] for i in incidents],
+        [r["id"] for r in rows if r["responsible"] in staff])).fetchall()
+    return dict(facilities=sites,incidents=incidents,episodes=rows,orders=orders)
 
 
-def verify(db, agency, person, order, purpose):
-    revision=db.execute("SELECT custody.verified_order(%s,%s,%s,%s) AS revision",
-                        (agency,person,order,purpose)).fetchone()["revision"]
+def verify(db, agency, row, order, purpose, actor):
+    revision=db.execute("SELECT custody.verify_decision(%s,%s,%s,%s,%s,%s,%s) AS revision",
+                        (agency,row["person"],order,purpose,row["incident"],row["id"] if purpose=="release" else None,actor)).fetchone()["revision"]
     require(revision,"The issuing authority has not verified this "+purpose+" order for this person.")
+    consumed=db.execute("""INSERT INTO custody.order_use(agency,order_ref,episode,purpose) VALUES(%s,%s,%s,%s)
+        ON CONFLICT DO NOTHING RETURNING order_ref""",(agency,order,row["id"],purpose)).fetchone()
+    require(consumed,"This order has already been used.")
     return revision
 
 
@@ -143,7 +167,7 @@ def transition(db, agency, subject, action, data, key):
         accepted=action=="Admit"
         revision=None
         if accepted:
-            revision=verify(db,agency,row["person"],row["order_ref"],"admission")
+            revision=verify(db,agency,row,row["order_ref"],"admission",subject)
             require(not db.execute("""SELECT 1 FROM custody.custody_responsibility
                 WHERE agency=%s AND person=%s AND released_at IS NULL""",(agency,row["person"])).fetchone(),
                 "This person already has an open episode in the agency.")
@@ -170,6 +194,8 @@ def transition(db, agency, subject, action, data, key):
             VALUES(%s,%s,%s,%s,%s,%s,%s)""",(agency,transfer,accept,subject,reason,job,revision))
         return episode,dict(reason=reason,facility=str(row["receiver"]),transfer=str(transfer))
     require(owner in staff,"Only the responsible facility can do that.")
+    if action in ("Release","Request transfer"):
+        require(not row["returning_job"],"Fleet must confirm return to the sending facility.")
     if action=="Request transfer":
         receiver=identifier(data.get("receiver"))
         require(not row["transfer"],"An outstanding transfer already needs a decision.")
@@ -184,7 +210,7 @@ def transition(db, agency, subject, action, data, key):
             (SELECT FROM custody.item_return r WHERE (r.agency,r.episode,r.item)=(i.agency,i.episode,i.id))""",base).fetchone(),
             "Account for every held item before release.")
         order=identifier(data.get("order"))
-        revision=verify(db,agency,row["person"],order,"release")
+        revision=verify(db,agency,row,order,"release",subject)
         db.execute("""INSERT INTO custody.discharge(agency,episode,facility,order_ref,authority_revision,released_by)
             VALUES(%s,%s,%s,%s,%s,%s)""",base+(owner,order,revision,subject))
         return episode,dict(facility=str(owner),authority=revision)

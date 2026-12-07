@@ -17,8 +17,13 @@ function render(state) {
   const choices=facilities.map(f=>[f.id,f.name]);
   let html='';
   if (incidents.length && choices.length) {
-    html+='<section><h3>Refer for admission</h3>'+form('Refer',select('Assigned incident','incident',incidents.map(i=>[i.id,i.title]))+
-      input('WorldOS person account ID','person')+select('Receiving facility','facility',choices)+input('Admission order reference','order'))+'</section>';
+    html+='<section><h3>Refer for admission</h3>';
+    for (const order of state.orders.filter(o=>o.purpose==='admission')) {
+      html+='<p>Issued admission order · Incident '+escape(order.incident)+' · '+escape(order.person)+'</p>'+
+        form('Refer',select('Receiving facility','facility',choices),{incident:order.incident,order:order.id,person:order.person});
+    }
+    html+='<details><summary>Enter a referral by reference</summary>'+form('Refer',select('Assigned incident','incident',incidents.map(i=>[i.id,i.title]))+
+      input('WorldOS person account ID','person')+select('Receiving facility','facility',choices)+input('Admission order reference','order'))+'</details></section>';
   }
   html+='<h3>Referrals and admissions</h3>';
   if (!episodes.length) html+='<p>No referrals for this desk.</p>';
@@ -47,8 +52,12 @@ function render(state) {
       if (held.length) html+=form('Return item',select('Held item','item',held.map(i=>[i.id,i.description]))+input('Return receipt','receipt'),ids);
       html+=form('Record visit',input('Visitor','visitor'),ids);
       const other=choices.filter(([id])=>id!==e.responsible);
-      if (!e.transfer && other.length) html+=form('Request transfer',select('Receiving facility','receiver',other)+input('Transfer reason','reason'),ids);
-      if (!e.transfer) html+=form('Release',input('Release order reference','order'),ids);
+      if (!e.transfer && !e.returning_job && other.length) html+=form('Request transfer',select('Receiving facility','receiver',other)+input('Transfer reason','reason'),ids);
+      if (!e.transfer && !e.returning_job) {
+        const orders=state.orders.filter(o=>o.purpose==='release' && o.episode===e.id);
+        if (orders.length) html+=form('Release',select('Issued release order','order',orders.map(o=>[o.id,o.id])),ids);
+        else html+='<p>Awaiting a release order from Legal Case Management.</p>';
+      }
     }
     html+='<details><summary>Episode history</summary><ol>'+e.history.map(h=>{
       const r=h.result;

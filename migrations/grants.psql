@@ -5,3 +5,5 @@ GRANT INSERT ON custody.facility,custody.facility_staff,custody.referral,custody
     custody.discharge,custody.transition_event TO :"service_role";
 GRANT EXECUTE ON FUNCTION custody.verified_order(uuid,text,uuid,text),custody.arrived_transport(uuid,uuid,uuid,uuid) TO :"service_role";
 GRANT SELECT ON custody.transport_receipt,custody.transport_request TO :"service_role";
+GRANT SELECT,INSERT ON custody.order_use TO :"service_role";
+GRANT EXECUTE ON FUNCTION custody.verify_decision(uuid,text,uuid,text,integer,uuid,text) TO :"service_role";
