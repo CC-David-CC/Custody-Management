@@ -1,0 +1,7 @@
+GRANT USAGE ON SCHEMA custody TO :"service_role";
+GRANT SELECT ON ALL TABLES IN SCHEMA custody TO :"service_role";
+GRANT INSERT ON custody.facility,custody.facility_staff,custody.referral,custody.admission,custody.placement,
+    custody.held_item,custody.item_return,custody.visit,custody.transfer,custody.transfer_decision,
+    custody.discharge,custody.transition_event TO :"service_role";
+GRANT EXECUTE ON FUNCTION custody.verified_order(uuid,text,uuid,text),custody.arrived_transport(uuid,uuid,uuid,uuid) TO :"service_role";
+GRANT SELECT ON custody.transport_receipt,custody.transport_request TO :"service_role";
