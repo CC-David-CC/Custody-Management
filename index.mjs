@@ -85,6 +85,10 @@ export function mount(host) {
     if(e.target.name==='agency') run(async()=>{agency=e.target.value;content.replaceChildren();status.textContent='';if (agency) await refresh();});
   },{signal:events.signal});
   root.addEventListener('click', e=>{
+    if (agency && e.target.closest('[data-overview]')) run(async()=>{
+      const {showIncidentOverview}=await import('./incident-overview.mjs');
+      await showIncidentOverview(root,()=>request('overview',{resource:'worldos-public-safety'}));
+    });
     if (agency && e.target.closest('[data-refresh]')) run(refresh);
   },{signal:events.signal});
   root.addEventListener('submit', e=>{
@@ -105,7 +109,7 @@ export function mount(host) {
     const options=desks.map(d=>[d.id,d.name+' · '+d.mode]);
     agency=desks.length===1 ? desks[0].id : '';
     if (!agency) options.unshift(['','Choose a jurisdiction']);
-    nav.innerHTML=select('Jurisdiction','agency',options)+' <button type="button" data-refresh>Refresh</button>';
+    nav.innerHTML=select('Jurisdiction','agency',options)+' <button type="button" data-refresh>Refresh</button> <button type="button" data-overview>Incident overview</button>';
     if (agency) await refresh();
   });
   return {element:root,ready,dispose(){closed=true;events.abort();root.remove();}};
